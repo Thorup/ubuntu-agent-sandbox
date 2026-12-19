@@ -1,162 +1,104 @@
-# ubuntu-agent-sandbox
+<p align="center">
+  <img src="assets/banner.jpg" alt="ubuntu-agent-sandbox — Hardened Ubuntu 26.04 LTS KVM Sandbox for Autonomous AI Agents" width="760">
+</p>
 
-A declarative, single-command **Incus Profile YAML + `Makefile`** workflow to spin up a hardened, kernel-isolated Ubuntu 26.04 VM on any Ubuntu host—keeping AI coding agents (Antigravity, Claude Code, Gemini CLI) isolated from host files, SSH keys, browser sessions, and local services while preserving a seamless **VS Code Remote - SSH** developer experience.
+# `ubuntu-agent-sandbox` — Hardened Ubuntu 26.04 LTS KVM Sandbox for Autonomous AI Agents
 
-## Overview
+An isolated **Ubuntu 26.04 LTS** virtual machine (`agent-sandbox`) where autonomous AI coding agents (**Antigravity**, **Claude Code**, **Gemini CLI**, **Codex**, or custom agents) can run freely inside their own Linux kernel while staying **strictly separated from your Ubuntu host**.
 
-`ubuntu-agent-sandbox` stays zero-dependency beyond native Ubuntu and Incus tooling. Every sandbox VM boots from `images:ubuntu/26.04/cloud` with a single explicitly mounted project workspace and baked-in global agent guardrails.
+---
 
-### Non-Goals
-- No OpenTofu/Terraform state files to sync across machines.
-- No host-side GUI forwarding (X11/Wayland) inside the VM—all interaction happens over SSH or VS Code **Remote - SSH**.
-- No shared host `/home` directory or Docker socket (`/var/run/docker.sock`) pass-through.
+## Security & Isolation Guarantees
 
-### Security & Isolation Boundaries
-
-| Boundary | Enforcement Mechanism | Result |
+| Boundary | Default Policy | Controlled Bridge |
 | :--- | :--- | :--- |
-| **Kernel & Process** | Incus `--vm` (QEMU/KVM) | Full kernel separation from the Ubuntu host; safe to run nested Docker/systemd inside the guest. |
-| **Filesystem** | Explicit Incus `disk` device mount | Only `WORKSPACE_PATH` is mounted at `/home/agent/workspace`. Host `~/.ssh`, `~/.config`, and browser profiles remain invisible. |
-| **Network** | Dedicated Incus bridge (`incusbr0`) + optional egress ACLs | Guest cannot reach host `localhost` services directly unless explicitly forwarded. |
-| **Privilege** | Dedicated `agent` user inside VM; unprivileged host access | Even `sudo` inside the VM is confined to the guest kernel and cannot escalate to the host. |
-| **Agent Guardrails** | Embedded `cloud-init` `write_files` (`encoding: b64`, `defer: true`) | Baseline `GEMINI.md` and `CLAUDE.md` rules are baked into every freshly created VM automatically. |
+| **Kernel & Processes** | Full QEMU/KVM virtual machine (Incus `--vm`) with its own Linux kernel. | Run Docker, `systemd`, and `sudo` freely inside the VM without risking your host OS. |
+| **Host Filesystem** | Host `$HOME`, `~/.ssh`, `~/.config`, browser profiles, and `/var/run/docker.sock` are hidden. | Only your chosen `WORKSPACE_PATH` is mounted at `/home/agent/workspace` (`/` and `$HOME` are refused). |
+| **File Permissions** | Guest `agent` user automatically matches your host UID and GID. | Edit files from either the host or the VM without permission mismatches. |
+| **SSH & Keys** | Host private keys stay on the host; SSH agent forwarding is disabled (`ForwardAgent no`). | Dedicated `~/.ssh/config.d/<VM_NAME>` entry with its own `known_hosts` file so VM rebuilds never break SSH. |
+| **Network** | Isolated NAT bridge (`incusbr0`); the VM cannot reach `localhost` ports on your host. | Outbound internet works out of the box (including alongside UFW and Docker), with an optional LAN block below. |
+| **Agent Guardrails** | Baseline safety rules are preloaded into every new VM automatically. | Customize `rules/GEMINI.md` and `rules/CLAUDE.md` to set global guardrails for Gemini and Claude agents. |
 
-### Repository Structure
-
-```text
-ubuntu-agent-sandbox/
-├── Makefile                  # Single-entry CLI (bootstrap, render, up, ssh-config, shell, stop, start, verify, destroy)
-├── profile.yaml.tpl          # Incus VM profile template (CPU, RAM, root disk, workspace mount, cloud-init)
-├── preseed.yaml              # Minimal `incus admin init --preseed` config (dir pool + incusbr0)
-├── cloud-init/
-│   └── user-data.yaml        # UID/GID alignment, packages, agent user, SSH key, deferred b64 rules
-├── rules/
-│   ├── GEMINI.md             # Global agent guardrails -> /home/agent/.gemini/GEMINI.md
-│   └── CLAUDE.md             # Global agent guardrails -> /home/agent/.claude/CLAUDE.md
-├── .env.example              # Local overrides template (VM name, workspace path, CPU/RAM/disk, pubkey)
-└── README.md                 # Setup, testing, VS Code Remote - SSH, and hardening guide
-```
-
-## Architecture & Tech Stack
-
-```mermaid
-flowchart LR
-    subgraph Host["Ubuntu Host (KVM)"]
-        ENV[".env + rules/*.md"] --> MAKE["Makefile (make up)"]
-        MAKE --> PROF["Incus Profile (agent-sandbox)"]
-        WS["WORKSPACE_PATH"] -- "virtiofs disk device (only mount)" --> VM_WS
-        SSH_CFG["~/.ssh/config.d/agent-sandbox"] -- "SSH / VS Code Remote-SSH" --> VM_SSH
-        SECRETS["~/.ssh, ~/.config, /var/run/docker.sock, localhost"] -. "Isolated" .-x VM
-    end
-
-    subgraph VM["Incus QEMU/KVM VM (images:ubuntu/26.04/cloud)"]
-        VM_SSH["sshd (agent @ host UID:GID)"]
-        VM_WS["/home/agent/workspace"]
-        VM_RULES["~/.gemini/GEMINI.md & ~/.claude/CLAUDE.md"]
-    end
-```
-
-### Key Technologies & Design Choices
-- **Incus `--vm` (QEMU/KVM)** with a `dir` storage pool and `incusbr0` NAT bridge (zero extra host dependencies).
-- **Host UID/GID alignment in `cloud-init`:** `bootcmd` clears any pre-baked image user/group colliding with the host UID/GID (such as `ubuntu` at `1000:1000`) before creating `agent` with an integer `uid`, avoiding `virtiofs` permission mismatches.
-- **Deferred base64 rule injection:** `rules/GEMINI.md` and `rules/CLAUDE.md` are base64-encoded during `make render` and written with `defer: true` so YAML indentation and escaping stay robust and `users:` runs before `write_files`.
-- **Non-recursive `/home/agent` ownership:** `runcmd` restores `/etc/skel` files if `incus-agent` pre-created `/home/agent` while mounting the workspace early in boot, then runs non-recursive `chown` on `/home/agent` so it never traverses the mounted host workspace.
-- **Rebuild-safe SSH config:** `make ssh-config` writes `~/.ssh/config.d/<VM_NAME>` with `ForwardAgent no`, `IdentitiesOnly yes`, and an isolated `UserKnownHostsFile ~/.ssh/known_hosts_<VM_NAME>` (reset on rebuild/destroy) so recreating a VM never triggers host-key mismatch errors.
+---
 
 ## Prerequisites
 
-- **Ubuntu host** (24.04 LTS / 26.04 LTS or newer) with hardware virtualization (`/dev/kvm`) and `sudo` access.
-- **SSH keypair** on the host (for example `~/.ssh/id_ed25519` and `~/.ssh/id_ed25519.pub`):
+- **Ubuntu 24.04 LTS or 26.04 LTS** (or newer) with CPU virtualization (`/dev/kvm`) and `sudo` access.
+- **An SSH keypair** on your host (for example `~/.ssh/id_ed25519.pub`):
   ```bash
   ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519
   ```
-- **Optional:** [Visual Studio Code](https://code.visualstudio.com/) with the **Remote - SSH** (`ms-vscode-remote.remote-ssh`) extension.
+- *(Optional)* **Antigravity** or **VS Code** with the **Remote - SSH** extension.
 
-`make bootstrap` automatically installs the required host packages (`incus`, `jq`, `python3`, `python3-yaml`, `acl`, and `openssh-client`).
+---
 
-## Local Development
+## Quick Start
 
-### Portability Workflow (New Machine Setup)
+```bash
+# 1. Clone the repository:
+git clone https://github.com/Thorup/ubuntu-agent-sandbox.git
+cd ubuntu-agent-sandbox
 
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/Thorup/ubuntu-agent-sandbox.git
-   cd ubuntu-agent-sandbox
-   ```
-2. Create your local override file and set `WORKSPACE_PATH` (and `SSH_PUBKEY_PATH` if different from `~/.ssh/id_ed25519.pub`):
-   ```bash
-   cp .env.example .env
-   ```
-   *(Do not set `WORKSPACE_PATH` to `/` or `$HOME`; `make render` explicitly rejects both.)*
-3. Bootstrap the Ubuntu host once:
-   ```bash
-   make bootstrap
-   ```
-4. Launch the VM and generate the SSH config entry:
-   ```bash
-   make up && make ssh-config
-   ```
-5. Connect via terminal or **VS Code Remote - SSH**:
-   - Terminal:
-     ```bash
-     make shell
-     ```
-   - VS Code:
-     1. Open the Command Palette (`Ctrl+Shift+P`).
-     2. Run **`Remote-SSH: Connect to Host...`**.
-     3. Select **`agent-sandbox`** (or your custom `VM_NAME` from `.env`).
-     4. Open folder **`/home/agent/workspace`**.
+# 2. Configure your local .env (set WORKSPACE_PATH to the project folder you want to share):
+cp .env.example .env
 
-### `Makefile` Command Reference
+# 3. Run one-time host setup (installs Incus, configures storage/network, and sets UFW/Docker rules):
+make bootstrap
 
-| Target | Action |
-| :--- | :--- |
-| `make help` | Show available commands and descriptions. |
-| `make bootstrap` | Verify `/dev/kvm`, install host packages, enable `incus.socket`, add user to `incus-admin`, apply `preseed.yaml` idempotently, grant same-session socket ACL, and configure UFW/`DOCKER-USER` bridge rules. |
-| `make render` | Validate `.env`, reject `/` and `$HOME` mounts, base64-encode `rules/*.md`, and render/validate `.build/user-data.yaml` and `.build/profile.yaml`. |
-| `make up` | Create/update the Incus profile, launch `images:ubuntu/26.04/cloud` as `--vm` (or start if stopped), wait for `incus-agent`, and wait for `cloud-init status --wait`. |
-| `make ssh-config` | Extract VM global IPv4 via JSON, reset `~/.ssh/known_hosts_<VM_NAME>`, write `~/.ssh/config.d/<VM_NAME>`, and ensure `Include config.d/*` appears before any `Host`/`Match` block in `~/.ssh/config`. |
-| `make shell` | Open an interactive SSH session as `agent` inside the VM. |
-| `make stop` | Stop the VM without losing installed guest toolchains. |
-| `make start` | Start a stopped VM and wait for `incus-agent`. |
-| `make verify` | Run readiness, UID/GID, bidirectional `virtiofs` mount, isolation, SSH, and rule-file SHA-256 checks. |
-| `make destroy` | Delete the VM, Incus profile, `.build/`, `~/.ssh/config.d/<VM_NAME>`, and `~/.ssh/known_hosts_<VM_NAME>` (leaves host `WORKSPACE_PATH` untouched). |
+# 4. Launch the Ubuntu 26.04 VM and configure SSH:
+make up && make ssh-config
 
-## Testing
+# 5. Open a shell inside the sandbox (or verify isolation at any time):
+make shell
+make verify
+```
 
-1. **Static template rendering & Makefile dry-run checks** (no VM required):
-   ```bash
-   for target in bootstrap render up ssh-config shell stop start verify destroy; do
-     make -n "$target" | bash -n
-   done
-   SCRATCH_WS="$(mktemp -d)"
-   ALLOW_NO_DOTENV=1 WORKSPACE_PATH="$SCRATCH_WS" SSH_PUBKEY_PATH=~/.ssh/id_ed25519.pub make render
-   rm -rf "$SCRATCH_WS" .build
-   ```
-2. **Live VM isolation & readiness checks:**
-   ```bash
-   make verify
-   ```
-   `make verify` asserts:
-   1. Instance type is `virtual-machine` and status is `Running`.
-   2. `cloud-init status` reports `done`.
-   3. Guest `agent` UID:GID matches the host user UID:GID.
-   4. `/home/agent/workspace` is mounted and bidirectionally writable by `agent` (probe file created and removed).
-   5. Host SSH private keys (`id_ed25519`, `id_rsa`, `id_ecdsa`) and `/var/run/docker.sock` are absent inside the guest.
-   6. `/home/agent/.gemini/GEMINI.md` and `/home/agent/.claude/CLAUDE.md` exist, are owned by `agent:agent`, and match `rules/GEMINI.md` and `rules/CLAUDE.md` by SHA-256.
-   7. `ssh -o BatchMode=yes <VM_NAME> id -un` returns `agent` (when `~/.ssh/config.d/<VM_NAME>` is present).
+---
 
-## Infrastructure & Deployment
+## Configuration (`.env` & Agent Rules)
 
-### Host Initialization (`preseed.yaml`)
-`make bootstrap` applies `preseed.yaml` only when the `default` `dir` storage pool or `incusbr0` bridge does not yet exist, making repeated runs safe. It also grants a same-session POSIX ACL (`setfacl -m u:$USER:rw /var/lib/incus/unix.socket`) so `make up` works immediately without logging out after adding your user to `incus-admin` (run `newgrp incus-admin` or re-login for persistent group membership).
+### 1. Choose Your Workspace & VM Size (`.env`)
 
-### UFW & Docker Firewall Coexistence
-- **UFW:** When active, `make bootstrap` adds narrow rules allowing only DNS (`53`), DHCPv4 (`67/udp`), DHCPv6 (`547/udp`), and NAT routed forwarding on `incusbr0`, keeping other host listening ports closed to the guest.
-- **Docker:** When the `DOCKER-USER` `iptables` chain exists, `make bootstrap` ensures outbound traffic from `incusbr0` and `RELATED,ESTABLISHED` return traffic are accepted so guest `cloud-init` package installation and internet access work alongside Docker.
+Edit `.env` (gitignored) to pick which project folder to share and how much CPU, RAM, and disk the VM gets:
 
-### Optional Egress Hardening (Block RFC1918 / Private LAN)
-By default, `incusbr0` provides standard outbound NAT internet access while isolating host `localhost`. To additionally prevent the sandbox VM from reaching private LAN devices (RFC1918 subnets) while preserving DNS/DHCP to `incusbr0` and public internet egress:
+```ini
+VM_NAME=agent-sandbox
+PROFILE_NAME=agent-sandbox
+VM_IMAGE=images:ubuntu/26.04/cloud
+
+# Only this folder is shared inside the VM at /home/agent/workspace
+WORKSPACE_PATH=/home/youruser/projects/my-project
+SSH_PUBKEY_PATH=~/.ssh/id_ed25519.pub
+
+VM_CPU=4
+VM_MEMORY=8GiB
+VM_DISK=40GiB
+```
+
+> **Safety Check:** `make render` and `make up` automatically refuse to mount `/` or your full `$HOME` directory.
+
+### 2. Customize Global Agent Guardrails (`rules/`)
+
+Every fresh VM receives baseline safety rules (workspace boundaries, secret deny-lists, and Git safety) from:
+- `rules/GEMINI.md` → `/home/agent/.gemini/GEMINI.md`
+- `rules/CLAUDE.md` → `/home/agent/.claude/CLAUDE.md`
+
+Edit those files before running `make up` to tailor the rules baked into new sandboxes.
+
+---
+
+## Connecting Antigravity / VS Code Remote - SSH
+
+1. Launch **Antigravity** or **VS Code** on your Ubuntu host.
+2. Open the Command Palette (`Ctrl+Shift+P`) and run **`Remote-SSH: Connect to Host...`**.
+3. Select **`agent-sandbox`** (or your custom `VM_NAME` from `.env`).
+4. Open folder **`/home/agent/workspace`**.
+
+---
+
+## Optional: Block Local LAN Access
+
+By default, the VM can access the internet through `incusbr0` while your host `localhost` ports stay isolated. If you also want to block the VM from reaching devices on your home or office LAN (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`):
 
 ```bash
 GATEWAY_IP="$(incus network get incusbr0 ipv4.address | cut -d/ -f1)"
@@ -165,14 +107,34 @@ incus network acl rule add agent-egress egress action=allow destination="${GATEW
 incus network acl rule add agent-egress egress action=allow destination="${GATEWAY_IP}/32" protocol=tcp destination_port=53 description="Allow DNS TCP to incusbr0"
 incus network acl rule add agent-egress egress action=reject destination=10.0.0.0/8 description="Block RFC1918 10/8"
 incus network acl rule add agent-egress egress action=reject destination=172.16.0.0/12 description="Block RFC1918 172.16/12"
-incus network acl rule add agent-egress egress action=reject destination=192.168.0.0/16 description="Block RFC1918 192.168/16"
+incus network acl rule add agent-egress egress action=reject destination=192.168.0.0/16 description="Block RFC1918 192.168.0.0/16"
 incus network acl rule add agent-egress egress action=allow description="Allow public internet egress"
 incus network set incusbr0 security.acls=agent-egress
 ```
 
-To remove the ACL later:
+To remove the LAN restriction later:
 
 ```bash
 incus network unset incusbr0 security.acls
 incus network acl delete agent-egress
 ```
+
+---
+
+## Lifecycle Commands
+
+- `make bootstrap` — One-time host setup: checks `/dev/kvm`, installs Incus and helper tools, initializes `incusbr0`, and configures UFW/Docker coexistence.
+- `make up` — Renders config, launches (or starts) the Ubuntu 26.04 KVM VM, and waits for `cloud-init` provisioning to finish.
+- `make ssh-config` — Writes `~/.ssh/config.d/<VM_NAME>` so `ssh` and Antigravity / VS Code Remote - SSH connect right away.
+- `make shell` — Opens an interactive SSH terminal inside the VM as `agent`.
+- `make verify` — Runs automated checks for VM health, UID/GID sync, read/write workspace mount, hidden host SSH keys and Docker socket, agent rule files, and SSH login.
+- `make stop` / `make start` — Stops or restarts the sandbox VM without losing installed packages or tools.
+- `make destroy` — Removes the VM, Incus profile, SSH config entry, and `.build/` files while leaving your host `WORKSPACE_PATH` untouched.
+- `make render` — Renders and validates `.build/user-data.yaml` and `.build/profile.yaml` locally without starting a VM.
+- `make help` — Lists all available commands.
+
+---
+
+## License
+
+Licensed under the [GNU General Public License v3.0](LICENSE).
