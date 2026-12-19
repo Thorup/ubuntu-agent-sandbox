@@ -1,0 +1,77 @@
+#cloud-config
+# Provisioning spec for ubuntu-agent-sandbox (images:ubuntu/26.04/cloud --vm).
+# Rendered by Makefile (`make up`) and embedded into profile.yaml.tpl.
+
+bootcmd:
+  # Ensure no pre-baked image account (e.g., `ubuntu` at UID/GID 1000) collides
+  # with the host user's UID/GID so `agent` matches virtiofs workspace ownership.
+  - |
+    EXISTING_USER="$(getent passwd "${HOST_UID}" | cut -d: -f1 || true)"
+    if [ -n "$EXISTING_USER" ] && [ "$EXISTING_USER" != "agent" ] && [ "$EXISTING_USER" != "root" ]; then
+      userdel -rf "$EXISTING_USER" 2>/dev/null || userdel -f "$EXISTING_USER" 2>/dev/null || true
+    fi
+    EXISTING_GROUP="$(getent group "${HOST_GID}" | cut -d: -f1 || true)"
+    if [ -n "$EXISTING_GROUP" ] && [ "$EXISTING_GROUP" != "agent" ] && [ "$EXISTING_GROUP" != "root" ]; then
+      groupdel "$EXISTING_GROUP" 2>/dev/null || true
+    fi
+    if ! getent group agent >/dev/null 2>&1; then
+      groupadd -g "${HOST_GID}" agent
+    fi
+
+users:
+  - name: agent
+    uid: "${HOST_UID}"
+    primary_group: agent
+    groups: [sudo]
+    shell: /bin/bash
+    homedir: /home/agent
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    lock_passwd: true
+    ssh_authorized_keys:
+      - "${SSH_PUBKEY}"
+
+package_update: true
+package_upgrade: false
+packages:
+  - ca-certificates
+  - curl
+  - git
+  - jq
+  - openssh-server
+  - build-essential
+
+write_files:
+  - path: /home/agent/.gemini/GEMINI.md
+    encoding: b64
+    content: "${GEMINI_RULES_B64}"
+    owner: agent:agent
+    permissions: "0644"
+    defer: true
+  - path: /home/agent/.claude/CLAUDE.md
+    encoding: b64
+    content: "${CLAUDE_RULES_B64}"
+    owner: agent:agent
+    permissions: "0644"
+    defer: true
+
+runcmd:
+  # Restore default shell skeleton files if incus-agent pre-created /home/agent
+  # as root:root while mounting /home/agent/workspace early in boot.
+  - |
+    for f in .bashrc .profile .bash_logout; do
+      if [ -f "/etc/skel/$f" ] && [ ! -f "/home/agent/$f" ]; then
+        cp "/etc/skel/$f" "/home/agent/$f"
+      fi
+    done
+    mkdir -p /home/agent/.ssh /home/agent/.gemini /home/agent/.claude /home/agent/workspace
+    chmod 0700 /home/agent/.ssh
+    if [ -f /home/agent/.ssh/authorized_keys ]; then
+      chmod 0600 /home/agent/.ssh/authorized_keys
+    fi
+    # Non-recursive chown on /home/agent so we never traverse into the host workspace mount
+    chown "${HOST_UID}:${HOST_GID}" /home/agent
+    for f in .bashrc .profile .bash_logout; do
+      [ -f "/home/agent/$f" ] && chown "${HOST_UID}:${HOST_GID}" "/home/agent/$f" || true
+    done
+    chown -R "${HOST_UID}:${HOST_GID}" /home/agent/.ssh /home/agent/.gemini /home/agent/.claude
+    systemctl enable --now ssh.socket 2>/dev/null || systemctl enable --now ssh

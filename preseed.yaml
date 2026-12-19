@@ -1,0 +1,32 @@
+# Minimal non-interactive `incus admin init --preseed` configuration.
+# Configures a zero-dependency `dir` storage pool and dedicated `incusbr0` NAT bridge.
+config: {}
+networks:
+  - name: incusbr0
+    type: bridge
+    description: Dedicated NAT bridge for ubuntu-agent-sandbox VMs
+    config:
+      ipv4.address: auto
+      ipv4.nat: "true"
+      ipv6.address: auto
+      ipv6.nat: "true"
+storage_pools:
+  - name: default
+    driver: dir
+    description: Default directory-backed Incus storage pool
+    config: {}
+profiles:
+  - name: default
+    description: Default Incus profile
+    config: {}
+    devices:
+      eth0:
+        name: eth0
+        network: incusbr0
+        type: nic
+      root:
+        path: /
+        pool: default
+        type: disk
+projects: []
+cluster: null
