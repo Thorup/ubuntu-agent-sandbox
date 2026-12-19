@@ -20,7 +20,7 @@ bootcmd:
 
 users:
   - name: agent
-    uid: "${HOST_UID}"
+    uid: ${HOST_UID}
     primary_group: agent
     groups: [sudo]
     shell: /bin/bash
