@@ -1,0 +1,13 @@
+# Machine-specific environment overrides (paths, SSH public key, sizing)
+.env
+.env.*
+!.env.example
+
+# Rendered Incus profile & build artifacts
+.build/
+profile.yaml
+
+# Temporary & editor files
+*.swp
+*~
+.DS_Store
